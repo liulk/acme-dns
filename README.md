@@ -7,7 +7,6 @@ simplifications.
 
   * Uses [golang.org/x/dns/dnsmessage] for the DNS wire protocol,
     which is the same code used by golang's builtin DNS resolver.
-  * Uses [golang.org/x/crypto/ssh] for loading DNSSEC private key.
   * Eschews self-service registration and record persistence, which
     lets us avoid sqlite3 or external databases.  See [Usage](#usage)
     below.
