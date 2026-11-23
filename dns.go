@@ -8,6 +8,26 @@ import (
 	"golang.org/x/net/dns/dnsmessage"
 )
 
+func (s *server) soa() dnsmessage.Resource {
+	return dnsmessage.Resource{
+		Header: dnsmessage.ResourceHeader{
+			Name:  s.domain,
+			Type:  dnsmessage.TypeSOA,
+			Class: dnsmessage.ClassINET,
+			TTL:   30,
+		},
+		Body: &dnsmessage.SOAResource{
+			NS:      s.mname,
+			MBox:    s.domain,
+			Serial:  uint32(time.Now().Unix()),
+			Refresh: 30,
+			Retry:   30,
+			Expire:  86400,
+			MinTTL:  1,
+		},
+	}
+}
+
 func (s *server) serveDNS(conn *net.UDPConn) error {
 	buf := make([]byte, 4096)
 	for {
@@ -41,20 +61,17 @@ func (s *server) dnsWrite(conn *net.UDPConn, addr *net.UDPAddr, req, resp *dnsme
 	resp.RecursionDesired = req.RecursionDesired
 	resp.RecursionAvailable = false
 
-	if rcode := resp.RCode; int(rcode) < len(s.dnsRCode) {
+	rcode := resp.RCode
+	if int(rcode) < len(s.dnsRCode) {
 		s.dnsRCode[rcode].Add(1)
 	}
+	resp.RCode &= 15 // dnsmessage does not truncate rcode in packet header.
 
-	optr, ok := opt(resp)
-	if ok {
-		plen, dnssec := int(optr.Header.Class), optr.Header.DNSSECAllowed()
-		if s.dnsSecZoneSigner == nil {
-			dnssec = false
-		}
-		optr.Header.SetEDNS0(plen, resp.RCode /* discards lower 4 bits */, dnssec)
+	if optr, ok := opt(resp); ok {
+		plen, _ := int(optr.Header.Class), optr.Header.DNSSECAllowed()
+		optr.Header.SetEDNS0(plen, rcode /* discards lower 4 bits */, false /* dnssec */)
 	}
 
-	resp.RCode &= 15 // resp.Pack() does not truncate rcode
 	packed, err := resp.Pack()
 	if err != nil {
 		s.dnsRespPackError.Add(1)
@@ -70,23 +87,7 @@ func (s *server) dnsHandle(conn *net.UDPConn, clientAddr *net.UDPAddr, packet []
 	var req dnsmessage.Message
 	var resp dnsmessage.Message
 
-	resp.Authorities = []dnsmessage.Resource{{
-		Header: dnsmessage.ResourceHeader{
-			Name:  s.domain,
-			Type:  dnsmessage.TypeSOA,
-			Class: dnsmessage.ClassINET,
-			TTL:   30,
-		},
-		Body: &dnsmessage.SOAResource{
-			NS:      s.mname,
-			MBox:    s.domain,
-			Serial:  uint32(time.Now().Unix()),
-			Refresh: 30,
-			Retry:   30,
-			Expire:  86400,
-			MinTTL:  1,
-		},
-	}}
+	resp.Authorities = []dnsmessage.Resource{s.soa()}
 	resp.RCode = dnsmessage.RCodeServerFailure // catch-all
 	defer s.dnsWrite(conn, clientAddr, &req, &resp)
 
@@ -112,7 +113,8 @@ func (s *server) dnsHandle(conn *net.UDPConn, clientAddr *net.UDPAddr, packet []
 	resp.RCode = dnsmessage.RCodeNameError
 	resp.Questions = req.Questions
 	question := req.Questions[0]
-	// DNS is case insensitive; Google public DNS actually mangles upper and lower case.
+	// DNS-0x20 randomizes letter cases to prevent cache poisoning and spoofing.  Google
+	// public DNS requires this.  Response case must match the question.
 	name := dnsmessage.MustNewName(strings.ToLower(question.Name.String()))
 
 	if name == s.domain {
