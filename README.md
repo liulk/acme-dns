@@ -1,5 +1,7 @@
 # acme-dns "minimalist"
 
+![Logo](docs/acme_dns.svg)
+
 This is a minimalist rewrite of [acme-dns] with a number of notable
 simplifications.
 
